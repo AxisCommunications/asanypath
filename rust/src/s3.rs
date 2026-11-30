@@ -18,7 +18,8 @@ use aws_config::{BehaviorVersion, Region};
 use aws_credential_types::Credentials;
 use aws_credential_types::provider::{ProvideCredentials, SharedCredentialsProvider};
 use aws_sigv4::http_request::{
-    SignableBody, SignableRequest, SigningParams, SigningSettings, sign,
+    PercentEncodingMode, SignableBody, SignableRequest, SigningParams, SigningSettings,
+    UriPathNormalizationMode, sign,
 };
 use aws_sigv4::sign::v4;
 use bytes::Bytes;
@@ -175,6 +176,20 @@ pub fn s3_get_credentials<'py>(
 // SigV4 signing
 // ---------------------------------------------------------------------------
 
+fn encode_s3_path(path: &str) -> String {
+    path.split('/')
+        .map(|segment| urlencoding::encode(segment).into_owned())
+        .collect::<Vec<_>>()
+        .join("/")
+}
+
+fn s3_signing_settings() -> SigningSettings {
+    let mut settings = SigningSettings::default();
+    settings.percent_encoding_mode = PercentEncodingMode::Single;
+    settings.uri_path_normalization_mode = UriPathNormalizationMode::Disabled;
+    settings
+}
+
 fn sign_request(
     creds: &S3Creds,
     method: &str,
@@ -182,7 +197,8 @@ fn sign_request(
     query: &[(String, String)],
     headers: &mut Vec<(String, String)>,
     body: SignableBody<'_>,
-) -> String {
+) -> Result<String, String> {
+    let path = encode_s3_path(path);
     let query_string: String = query
         .iter()
         .map(|(k, v)| format!("{}={}", urlencoding::encode(k), urlencoding::encode(v)))
@@ -207,7 +223,7 @@ fn sign_request(
     );
 
     let identity = credentials.into();
-    let settings = SigningSettings::default();
+    let settings = s3_signing_settings();
     let signing_params = v4::SigningParams::builder()
         .identity(&identity)
         .region(&creds.region)
@@ -215,7 +231,7 @@ fn sign_request(
         .time(SystemTime::now())
         .settings(settings)
         .build()
-        .expect("signing params");
+        .map_err(|e| format!("S3 signing params: {e}"))?;
 
     let signing_params = SigningParams::V4(signing_params);
 
@@ -223,7 +239,9 @@ fn sign_request(
     for (k, v) in headers.iter() {
         builder = builder.header(k.as_str(), v.as_str());
     }
-    let http_req = builder.body("").unwrap();
+    let mut http_req = builder
+        .body("")
+        .map_err(|e| format!("S3 build request: {e}"))?;
 
     let signable = SignableRequest::new(
         http_req.method().as_str(),
@@ -234,23 +252,19 @@ fn sign_request(
             .map(|(k, v)| (k.as_str(), v.to_str().unwrap_or(""))),
         body,
     )
-    .expect("signable request");
+    .map_err(|e| format!("S3 signable request: {e}"))?;
 
-    let (signing_instructions, _signature) = sign(signable, &signing_params).unwrap().into_parts();
-
-    let mut apply_req = http::Request::builder().method(method).uri(&url);
-    for (k, v) in headers.iter() {
-        apply_req = apply_req.header(k.as_str(), v.as_str());
-    }
-    let mut apply_http = apply_req.body("").unwrap();
-    signing_instructions.apply_to_request_http1x(&mut apply_http);
+    let (signing_instructions, _signature) = sign(signable, &signing_params)
+        .map_err(|e| format!("S3 signing: {e}"))?
+        .into_parts();
+    signing_instructions.apply_to_request_http1x(&mut http_req);
 
     headers.clear();
-    for (k, v) in apply_http.headers().iter() {
+    for (k, v) in http_req.headers().iter() {
         headers.push((k.to_string(), v.to_str().unwrap_or("").to_string()));
     }
 
-    url
+    Ok(url)
 }
 
 // ---------------------------------------------------------------------------
@@ -284,7 +298,7 @@ async fn do_s3_request(
     for h in extra_headers {
         headers.push(h.clone());
     }
-    let url = sign_request(creds, method, path, query, &mut headers, signable_body);
+    let url = sign_request(creds, method, path, query, &mut headers, signable_body)?;
 
     do_request(method, &url, &headers, body_bytes, use_h2).await
 }
@@ -448,11 +462,7 @@ impl CloudBackend for S3Creds {
         let options = options.clone();
         async move {
             crate::backend::require_empty_provider(&options)?;
-            let encoded_src: String = src
-                .split('/')
-                .map(|s| urlencoding::encode(s).into_owned())
-                .collect::<Vec<_>>()
-                .join("/");
+            let encoded_src = encode_s3_path(src);
             let copy_source = format!("/{}/{}", self.bucket, encoded_src);
             let dst_path = format!("/{}", dst);
             let mut headers = vec![
@@ -482,7 +492,8 @@ impl CloudBackend for S3Creds {
                 &options.query.into_iter().collect::<Vec<_>>(),
                 &mut headers,
                 SignableBody::UnsignedPayload,
-            );
+            )
+            .map_err(PyRuntimeError::new_err)?;
             let (status, body, _headers) = do_request("PUT", &url, &headers, None, use_h2)
                 .await
                 .map_err(|e| PyRuntimeError::new_err(e))?;
@@ -1671,7 +1682,7 @@ pub fn s3_presign(
     } else {
         format!("/{}/{}", bucket, key)
     };
-    let url = format!("{}{}", endpoint, path);
+    let url = format!("{}{}", endpoint, encode_s3_path(&path));
 
     let credentials = Credentials::new(
         &access_key,
@@ -1682,7 +1693,7 @@ pub fn s3_presign(
     );
     let identity = credentials.into();
 
-    let mut settings = SigningSettings::default();
+    let mut settings = s3_signing_settings();
     settings.signature_location = SignatureLocation::QueryParams;
     settings.expires_in = Some(Duration::from_secs(expires_secs));
 
@@ -1698,7 +1709,7 @@ pub fn s3_presign(
     let signing_params = SigningParams::V4(signing_params);
 
     let host = extract_host(&endpoint);
-    let http_req = http::Request::builder()
+    let mut http_req = http::Request::builder()
         .method(method_str)
         .uri(&url)
         .header("host", &host)
@@ -1721,13 +1732,7 @@ pub fn s3_presign(
         .into_parts();
 
     // Apply signing to get the final URL with query params
-    let mut apply_req = http::Request::builder()
-        .method(method_str)
-        .uri(&url)
-        .header("host", &host)
-        .body("")
-        .unwrap();
-    signing_instructions.apply_to_request_http1x(&mut apply_req);
+    signing_instructions.apply_to_request_http1x(&mut http_req);
 
-    Ok(apply_req.uri().to_string())
+    Ok(http_req.uri().to_string())
 }
