@@ -62,7 +62,7 @@ async for root, dirs, files in AsAnyPath("az://container/prefix").walk():
 url = await path.presign(expires=3600, method="GET")
 ```
 
-S3 requests and presigned URLs percent-encode spaces, Unicode and reserved
+S3 and Azure requests and presigned URLs percent-encode spaces, Unicode and reserved
 characters in object keys before signing, while preserving `/` separators.
 
 ### File-like open (lazy range reads)

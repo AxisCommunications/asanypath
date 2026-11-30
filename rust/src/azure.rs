@@ -72,7 +72,12 @@ impl AzCreds {
         let mut url = if blob_path.is_empty() {
             format!("{}/{}", base, self.container)
         } else {
-            format!("{}/{}/{}", base, self.container, blob_path)
+            format!(
+                "{}/{}/{}",
+                base,
+                self.container,
+                urlencoding::encode(blob_path).replace("%2F", "/")
+            )
         };
         if let Some(ref sas) = self.sas_token {
             let sep = if url.contains('?') { "&" } else { "?" };
@@ -301,12 +306,7 @@ impl CloudBackend for AzCreds {
         let options = options.clone();
         async move {
             crate::backend::require_empty_provider(&options)?;
-            let base = self.endpoint.trim_end_matches('/');
-            let mut src_url = format!("{}/{}/{}", base, self.container, src);
-            if let Some(ref sas) = self.sas_token {
-                let sep = if src_url.contains('?') { "&" } else { "?" };
-                src_url = format!("{}{}{}", src_url, sep, sas);
-            }
+            let src_url = self.blob_url(src);
             let dst_url = crate::backend::append_query(&self.blob_url(dst), &options.query);
             let mut headers = vec![
                 ("content-length".to_string(), "0".to_string()),
@@ -1199,7 +1199,12 @@ pub fn az_presign(
     let blob_url = if blob_path.is_empty() {
         format!("{}/{}", base, container)
     } else {
-        format!("{}/{}/{}", base, container, blob_path)
+        format!(
+            "{}/{}/{}",
+            base,
+            container,
+            urlencoding::encode(&blob_path).replace("%2F", "/")
+        )
     };
 
     let key_str = account_key
