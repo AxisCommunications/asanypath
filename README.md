@@ -111,6 +111,9 @@ this property.
 
 ### Artifactory URLs
 
+Artifactory requests percent-encode artifact names while preserving `/`
+separators. Server-side copies also encode destination names as query values.
+
 `art://host/artifactory/repo/path` addresses Artifactory directly. With
 `ARTIFACTORY_BASE_URL` set, e.g. to `https://artifacts.example.com/artifactory`:
 

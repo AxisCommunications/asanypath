@@ -139,7 +139,11 @@ impl ArtCreds {
     }
 
     fn content_url(&self, path: &str) -> String {
-        format!("{}/{}", self.endpoint_url, path.trim_start_matches('/'))
+        format!(
+            "{}/{}",
+            self.endpoint_url,
+            urlencoding::encode(path.trim_start_matches('/')).replace("%2F", "/")
+        )
     }
 
     fn path_url(&self, path: &str) -> String {
@@ -150,9 +154,7 @@ impl ArtCreds {
     /// Build the storage API URL: https://{base}/api/storage/{repo_path}
     /// Input path is like "repo/folder/file.txt"
     fn storage_url(&self, path: &str) -> String {
-        let base = &self.endpoint_url;
-        let trimmed_path = path.trim_start_matches('/');
-        format!("{}/api/storage/{}", base, trimmed_path)
+        self.content_url(&format!("api/storage/{}", path.trim_start_matches('/')))
     }
 
     fn permission_target_url(&self, name: &str) -> String {
@@ -255,11 +257,14 @@ impl CloudBackend for ArtCreds {
         let options = options.clone();
         async move {
             crate::backend::require_empty_provider(&options)?;
-            let base = &self.endpoint_url;
             let src_trim = src.trim_start_matches('/');
             let dst_trim = dst.trim_start_matches('/');
             let url = crate::backend::append_query(
-                &format!("{}/api/copy/{}?to=/{}", base, src_trim, dst_trim),
+                &format!(
+                    "{}?to={}",
+                    self.content_url(&format!("api/copy/{src_trim}")),
+                    urlencoding::encode(&format!("/{dst_trim}"))
+                ),
                 &options.query,
             );
             let mut headers = self.auth_headers();
