@@ -62,6 +62,9 @@ async for root, dirs, files in AsAnyPath("az://container/prefix").walk():
 url = await path.presign(expires=3600, method="GET")
 ```
 
+S3 and Azure requests and presigned URLs percent-encode spaces, Unicode and reserved
+characters in object keys before signing, while preserving `/` separators.
+
 ### File-like open (lazy range reads)
 
 ```python
@@ -107,6 +110,9 @@ bucket addressing or redirects). Local, HTTP, SSH and FTP paths do not expose
 this property.
 
 ### Artifactory URLs
+
+Artifactory requests percent-encode artifact names while preserving `/`
+separators. Server-side copies also encode destination names as query values.
 
 `art://host/artifactory/repo/path` addresses Artifactory directly. With
 `ARTIFACTORY_BASE_URL` set, e.g. to `https://artifacts.example.com/artifactory`:

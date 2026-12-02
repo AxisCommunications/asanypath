@@ -8,8 +8,12 @@
 
 from __future__ import annotations
 
+import base64
+import hmac
 from unittest.mock import AsyncMock, MagicMock, patch
+from urllib.parse import parse_qs, quote, urlsplit
 
+import asanypath_native as native
 import msgspec
 import pytest
 
@@ -42,6 +46,104 @@ def _make_azure_path(
     )
     defaults.update(kwargs)
     return AzurePath(path, **defaults)
+
+
+def _assert_azure_signature(method, target, headers):
+    headers = {name.lower(): value for name, value in headers.items()}
+    url = urlsplit(target)
+    resource = "/account" + url.path
+    for name, values in sorted(parse_qs(url.query, keep_blank_values=True).items()):
+        resource += f"\n{name.lower()}:{','.join(sorted(values))}"
+    canonical_headers = "\n".join(
+        f"{name}:{value}" for name, value in sorted(headers.items()) if name.startswith("x-ms-")
+    )
+    length = headers.get("content-length", "")
+    fields = [
+        method,
+        "",
+        "",
+        "" if length == "0" else length,
+        "",
+        headers.get("content-type", ""),
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        canonical_headers,
+        resource,
+    ]
+    signature = base64.b64encode(hmac.digest(b"test-key", "\n".join(fields).encode(), "sha256"))
+    assert headers["authorization"] == "SharedKey account:" + signature.decode()
+
+
+@pytest.mark.parametrize(
+    "key",
+    ["dir/plain.txt", "dir/a b.txt", "dir/caf\u00e9.txt", "dir/a?#%+\\b.txt", "dir//%2F.txt"],
+)
+@pytest.mark.parametrize("sas", [False, True], ids=["shared-key", "sas"])
+async def test_native_azure_encodes_blob_paths(recording_http_server, key, sas):
+    endpoint, seen = recording_http_server
+    sas_token = "sv=2023-11-03&sig=test%2B%2F%3D" if sas else None
+    kwargs = dict(
+        endpoint=endpoint,
+        container="container",
+        account_name="account",
+        account_key=None if sas else base64.b64encode(b"test-key").decode(),
+        sas_token=sas_token,
+        use_h2=False,
+    )
+    assert await native.az_exists_batch(blob_paths=[key], **kwargs) == [True]
+    await native.az_get_batch(blob_paths=[key], **kwargs)
+    await native.az_put_batch(items=[(key, b"payload", "{}")], **kwargs)
+    await native.az_copy_batch(pairs=[(key, "copy/" + key)], options_json=None, **kwargs)
+    await native.az_put_block(blob=key, block_id="a+/=", data=b"block", **kwargs)
+    await native.az_put_block_list(blob=key, block_ids=["a+/="], **kwargs)
+    await native.az_delete_batch(blob_paths=[key], **kwargs)
+
+    expected_path = "/service/container/" + quote(key, safe="/")
+    assert [entry[0] for entry in seen] == ["HEAD", "GET", "PUT", "PUT", "PUT", "PUT", "DELETE"]
+    assert seen[2][3] == b"payload"
+    assert seen[4][3] == b"block"
+    for index, (method, target, headers, _) in enumerate(seen):
+        expected = (
+            "/service/container/copy/" + quote(key, safe="/") if index == 3 else expected_path
+        )
+        assert urlsplit(target).path == expected
+        if sas:
+            assert "sig=test%2B%2F%3D" in urlsplit(target).query
+        else:
+            _assert_azure_signature(method, target, headers)
+    copy_headers = {name.lower(): value for name, value in seen[3][2].items()}
+    assert copy_headers["x-ms-copy-source"] == (
+        endpoint + "/container/" + quote(key, safe="/") + ("?" + sas_token if sas else "")
+    )
+    assert parse_qs(urlsplit(seen[4][1]).query)["blockid"] == ["a+/="]
+
+
+@pytest.mark.parametrize("key", ["dir/a b.txt", "dir/caf\u00e9?#%2F.txt"])
+def test_native_azure_presign_encodes_blob_path(key):
+    url = native.az_presign(
+        endpoint="https://azure.example.test/service",
+        container="container",
+        blob_path=key,
+        account_name="account",
+        account_key=base64.b64encode(b"test-key").decode(),
+        sas_token=None,
+        method="GET",
+        expires=3600,
+    )
+    parsed = urlsplit(url)
+    assert parsed.path == "/service/container/" + quote(key, safe="/")
+    assert not parsed.fragment
+    query = {name: values[0] for name, values in parse_qs(parsed.query).items()}
+    to_sign = (
+        f"{query['sp']}\n{query['st']}\n{query['se']}\n/blob/account/container/{key}"
+        f"\n\n\n\n{query['sv']}\nb\n\n\n\n\n\n\n"
+    )
+    expected = base64.b64encode(hmac.digest(b"test-key", to_sign.encode(), "sha256")).decode()
+    assert query["sig"] == expected
 
 
 class TestAzurePath(testbase):

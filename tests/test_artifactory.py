@@ -9,7 +9,9 @@
 from __future__ import annotations
 
 from unittest.mock import AsyncMock, patch
+from urllib.parse import parse_qs, quote, urlsplit
 
+import asanypath_native as native
 import msgspec
 import pytest
 
@@ -32,6 +34,48 @@ def _make_artifactory_path(
     defaults = dict(token=token)
     defaults.update(kwargs)
     return ArtifactoryPath(path, **defaults)
+
+
+@pytest.mark.parametrize(
+    "key",
+    ["dir/plain.txt", "dir/a b.txt", "dir/caf\u00e9.txt", "dir/a?&#%+\\b.txt", "dir//%2F.txt"],
+)
+async def test_native_artifactory_encodes_paths(recording_http_server, tmp_path, key):
+    endpoint, seen = recording_http_server
+    kwargs = dict(base_url=endpoint, token="test-token", use_h2=False)
+    path = "repo/" + key
+    assert await native.art_exists_batch(paths=[path], **kwargs) == [True]
+    await native.art_get_batch(paths=[path], **kwargs)
+    await native.art_put_batch(items=[(path, b"payload", "{}")], **kwargs)
+    source = tmp_path / "upload.txt"
+    source.write_bytes(b"streamed")
+    await native.art_put_stream(key=path, file_path=str(source), size=8, **kwargs)
+    await native.art_copy_batch(
+        pairs=[(path, "/copy-repo/" + key)],
+        options_json='{"query":{"dry":"1"}}',
+        **kwargs,
+    )
+    await native.art_delete_batch(paths=[path], **kwargs)
+
+    encoded = quote(path, safe="/")
+    assert [entry[0] for entry in seen] == ["GET", "GET", "PUT", "PUT", "POST", "DELETE"]
+    expected_paths = [
+        "/service/api/storage/" + encoded,
+        "/service/" + encoded,
+        "/service/" + encoded,
+        "/service/" + encoded,
+        "/service/api/copy/" + encoded,
+        "/service/" + encoded,
+    ]
+    for (_, target, headers, _), expected in zip(seen, expected_paths, strict=True):
+        assert urlsplit(target).path == expected
+        assert {name.lower(): value for name, value in headers.items()}["authorization"] == (
+            "Bearer test-token"
+        )
+    assert seen[2][3] == b"payload"
+    assert seen[3][3] == b"streamed"
+    assert parse_qs(urlsplit(seen[4][1]).query) == {"to": ["/copy-repo/" + key], "dry": ["1"]}
+    assert all(not urlsplit(target).query for _, target, _, _ in seen if target != seen[4][1])
 
 
 class TestArtifactoryPath(testbase):

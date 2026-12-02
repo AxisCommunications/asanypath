@@ -6,13 +6,20 @@
 
 from __future__ import annotations
 
+import hashlib
+import hmac
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
+from urllib.parse import quote, urlsplit
 
+import asanypath_native as native
 import msgspec
 import pytest
 
 from asanypath import AccessGrant, AccessPolicyPatch
+from asanypath.local import SyncPath
 from asanypath.s3 import S3Path
 from tests.conftest import classtest_factory
 
@@ -21,6 +28,141 @@ testbase = classtest_factory("_TestS3Path", S3Path)
 
 def s3_path(bucket="mybucket", folder="nested", file="file.txt"):
     return f"s3://{bucket}/{folder}/{file}"
+
+
+@pytest.fixture
+def s3_wire_server():
+    seen = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def respond(self):
+            body = self.rfile.read(int(self.headers.get("Content-Length", 0)))
+            seen.append((self.command, self.path, dict(self.headers), body))
+            self.send_response(200)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+
+        def do_HEAD(self):
+            self.respond()
+
+        def do_PUT(self):
+            self.respond()
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        yield f"http://127.0.0.1:{server.server_port}/service", seen
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5)
+
+
+def _assert_s3_signature(method, path, headers):
+    headers = {name.lower(): value for name, value in headers.items()}
+    algorithm, authorization = headers["authorization"].split(" ", 1)
+    fields = dict(field.split("=", 1) for field in authorization.split(", "))
+    scope = fields["Credential"].split("/", 1)[1]
+    signed_headers = fields["SignedHeaders"]
+    canonical_headers = "".join(f"{name}:{headers[name]}\n" for name in signed_headers.split(";"))
+    canonical = f"{method}\n{path}\n\n{canonical_headers}\n{signed_headers}\nUNSIGNED-PAYLOAD"
+    to_sign = (
+        f"{algorithm}\n{headers['x-amz-date']}\n{scope}\n"
+        f"{hashlib.sha256(canonical.encode()).hexdigest()}"
+    )
+    signing_key = b"AWS4test-secret"
+    for component in scope.split("/"):
+        signing_key = hmac.digest(signing_key, component.encode(), "sha256")
+    assert fields["Signature"] == hmac.new(signing_key, to_sign.encode(), "sha256").hexdigest()
+
+
+@pytest.mark.parametrize(
+    "key",
+    ["dir/plain.txt", "dir/a b.txt", "dir/caf\u00e9.txt", "dir/a?#%+\\b.txt", "dir//%2F.txt"],
+)
+async def test_native_s3_encodes_keys_before_signing(s3_wire_server, key):
+    endpoint, seen = s3_wire_server
+    kwargs = dict(
+        endpoint=endpoint,
+        bucket="bucket",
+        region="us-east-1",
+        access_key="test-key",
+        secret_key="test-secret",
+        session_token=None,
+        use_h2=False,
+    )
+    assert await native.s3_exists_batch(keys=[key], **kwargs) == [True]
+    await native.s3_put_batch(items=[(key, b"payload", "{}")], **kwargs)
+    await native.s3_copy_batch(pairs=[(key, key)], options_json=None, **kwargs)
+
+    expected_path = "/service/bucket/" + quote(key, safe="/")
+    assert [entry[0] for entry in seen] == ["HEAD", "PUT", "PUT"]
+    assert seen[1][3] == b"payload"
+    for method, path, headers, _ in seen:
+        assert path == expected_path
+        _assert_s3_signature(method, path, headers)
+    assert {k.lower(): v for k, v in seen[2][2].items()}["x-amz-copy-source"] == (
+        "/bucket/" + quote(key, safe="/")
+    )
+
+
+@pytest.mark.parametrize(
+    "endpoint,token",
+    [("http://invalid host", None), ("http://127.0.0.1:9", "invalid\ntoken")],
+)
+async def test_native_s3_invalid_requests_raise_without_panicking(endpoint, token):
+    with pytest.raises(RuntimeError, match="S3 build request:"):
+        await native.s3_exists_batch(
+            endpoint=endpoint,
+            bucket="bucket",
+            keys=["key"],
+            region="us-east-1",
+            access_key="test-key",
+            secret_key="test-secret",
+            session_token=token,
+            use_h2=False,
+        )
+
+
+def test_native_s3_presign_encodes_key():
+    url = native.s3_presign(
+        endpoint="https://s3.example.test",
+        bucket="bucket",
+        key="dir/a b?#%2F\u00e9.txt",
+        region="us-east-1",
+        access_key="test-key",
+        secret_key="test-secret",
+        session_token=None,
+        method="GET",
+        expires=3600,
+    )
+    assert urlsplit(url).path == "/bucket/dir/a%20b%3F%23%252F%C3%A9.txt"
+    assert not urlsplit(url).fragment
+
+
+def test_recursive_local_copy_with_spaces_on_wire(s3_wire_server, tmp_path):
+    endpoint, seen = s3_wire_server
+    source = tmp_path / "source"
+    source.mkdir()
+    (source / "a b.txt").write_bytes(b"payload")
+    destination = _make_s3path(
+        "s3://bucket/media",
+        endpoint_url=endpoint,
+        aws_access_key_id="test-key",
+        aws_secret_access_key="test-secret",
+    )
+
+    SyncPath(source).copy(destination, recursive=True, force=True)
+
+    assert any(method == "HEAD" for method, _, _, _ in seen)
+    assert [body for method, _, _, body in seen if method == "PUT"] == [b"payload"]
+    for method, path, headers, _ in seen:
+        assert path == "/service/bucket/media/a%20b.txt"
+        _assert_s3_signature(method, path, headers)
 
 
 class TestS3Path(testbase):
