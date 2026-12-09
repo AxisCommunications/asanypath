@@ -334,7 +334,7 @@ class TestS3Path(testbase):
         copy_fn = AsyncMock()
         with (
             patch.object(S3Path, "_copy_batch_fn", copy_fn),
-            patch.object(S3Path, "exists", new=AsyncMock(return_value=False)),
+            patch.object(S3Path, "is_file", new=AsyncMock(return_value=False)),
             patch.object(p, "unlink", new=AsyncMock()),
         ):
             result = await p.rename(dest_str)
@@ -346,7 +346,7 @@ class TestS3Path(testbase):
         copy_fn = AsyncMock()
         with (
             patch.object(S3Path, "_copy_batch_fn", copy_fn),
-            patch.object(S3Path, "exists", new=AsyncMock(return_value=False)),
+            patch.object(S3Path, "is_file", new=AsyncMock(return_value=False)),
             patch.object(p, "unlink", new=AsyncMock()),
         ):
             result = await p.replace(dest_str)
