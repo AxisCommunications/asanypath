@@ -22,8 +22,9 @@ from asanypath import AccessGrant, AccessPolicyPatch
 from asanypath.local import SyncPath
 from asanypath.s3 import S3Path
 from tests.conftest import classtest_factory
+from tests.helpers import make_s3path as _make_s3path
 
-testbase = classtest_factory("_TestS3Path", S3Path)
+testbase = classtest_factory("_TestS3Path", S3Path, covered=frozenset({"rename", "replace"}))
 
 
 def s3_path(bucket="mybucket", folder="nested", file="file.txt"):
@@ -329,30 +330,6 @@ class TestS3Path(testbase):
         with patch.object(S3Path, "_get_batcher", return_value=mock_batcher):
             assert await p.read_text() == "hello"
 
-    async def test_rename(self, p):
-        dest_str = "s3://mybucket/nested/renamed.txt"
-        copy_fn = AsyncMock()
-        with (
-            patch.object(S3Path, "_copy_batch_fn", copy_fn),
-            patch.object(S3Path, "is_file", new=AsyncMock(return_value=False)),
-            patch.object(p, "unlink", new=AsyncMock()),
-        ):
-            result = await p.rename(dest_str)
-        assert str(result) == dest_str
-        copy_fn.assert_awaited_once()
-
-    async def test_replace(self, p):
-        dest_str = "s3://mybucket/nested/replaced.txt"
-        copy_fn = AsyncMock()
-        with (
-            patch.object(S3Path, "_copy_batch_fn", copy_fn),
-            patch.object(S3Path, "is_file", new=AsyncMock(return_value=False)),
-            patch.object(p, "unlink", new=AsyncMock()),
-        ):
-            result = await p.replace(dest_str)
-        assert str(result) == dest_str
-        copy_fn.assert_awaited_once()
-
     async def test_rglob(self, p):
         mock_batcher = AsyncMock()
         mock_batcher.list.return_value = _rows("s3://mybucket/nested/file.txt")
@@ -481,19 +458,6 @@ class TestS3Path(testbase):
 def _rows(*uris: str, dirs: tuple[str, ...] = ()) -> list[tuple]:
     """Native list rows: (uri, is_dir, size, modified)."""
     return [(u, u in dirs, None, None) for u in uris]
-
-
-def _make_s3path(path: str = "s3://mybucket/mykey", **kwargs) -> S3Path:
-    """Return an S3Path with known credentials so tests are self-contained."""
-    defaults = dict(
-        endpoint_url="https://s3.amazonaws.com",
-        aws_region="us-east-1",
-        aws_access_key_id="AKIAIOSFODNN7EXAMPLE",
-        aws_secret_access_key="wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY",
-        aws_session_token=None,
-    )
-    defaults.update(kwargs)
-    return S3Path(path, **defaults)
 
 
 # ---------------------------------------------------------------------------

@@ -12,11 +12,8 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
-from click.testing import CliRunner
-from rich.text import Text
 
 from asanypath import AsyncPath, DirEntry, SyncPath
-from asanypath.cli import _columns, cli
 from asanypath.common import CommonPurePathMixin, parse_listing_mtime
 
 
@@ -113,40 +110,3 @@ async def test_complete_entries_skip_probes():
     assert [e async for e in Complete([]).scandir(stat=True)] == [DirEntry(child, False, 1, 2.0)]
     child.is_dir.assert_not_awaited()
     child.stat.assert_not_awaited()
-
-
-@pytest.mark.parametrize(
-    "width,expected",
-    [
-        (80, "a  bbb  ccc  dd  e"),
-        (14, "a    ccc  e\nbbb  dd"),
-        (8, "a    dd\nbbb  e\nccc"),
-        (3, "a\nbbb\nccc\ndd\ne"),
-    ],
-)
-def test_columns_fill_column_major(width, expected):
-    names = [Text(n) for n in ("a", "bbb", "ccc", "dd", "e")]
-    assert _columns(names, width).plain == expected
-
-
-def test_ls_hides_dotfiles_unless_all(tmp_path):
-    (tmp_path / ".hidden").write_text("x")
-    (tmp_path / ".hdir").mkdir()
-    (tmp_path / ".hdir" / "inner").write_text("x")
-    (tmp_path / "shown").write_text("x")
-    runner = CliRunner()
-    default = runner.invoke(cli, ["ls", "-r", str(tmp_path)])
-    assert default.exit_code == 0, default.output
-    assert "shown" in default.output
-    assert ".hidden" not in default.output and "inner" not in default.output
-    everything = runner.invoke(cli, ["ls", "-a", "-1", str(tmp_path)])
-    assert {line.rsplit("/", 1)[-1] for line in everything.output.split()} == {
-        ".hdir",
-        ".hidden",
-        "shown",
-    }
-
-
-def test_ls_only_dotfiles_is_empty(tmp_path):
-    (tmp_path / ".hidden").write_text("x")
-    assert CliRunner().invoke(cli, ["ls", str(tmp_path)]).exit_code == 1

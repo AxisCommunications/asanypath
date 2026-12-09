@@ -14,9 +14,9 @@ import pytest
 from asanypath import TransferBudget
 from asanypath._transfer import iter_transfer_chunks, upload_parts
 from asanypath.common import DirEntry
-from tests.test_azure import _make_azure_path
-from tests.test_gcs import _make_gcs_path
-from tests.test_s3 import _make_s3path
+from tests.helpers import make_azure_path as _make_azure_path
+from tests.helpers import make_gcs_path as _make_gcs_path
+from tests.helpers import make_s3path as _make_s3path
 
 
 @pytest.mark.parametrize("floor, cap, concurrency", [(1, 8, 1), (3, 8, 3), (8, 2, 2)])
@@ -541,7 +541,7 @@ async def test_cross_backend_copy_uses_spooled_upload(recursive, monkeypatch):
         AsyncMock(side_effect=AssertionError("Unexpected listing request")),
     )
     monkeypatch.setattr(source, "iter_bytes", lambda _: chunks())
-    monkeypatch.setattr(type(destination), "exists", AsyncMock(return_value=False))
+    monkeypatch.setattr(type(destination), "is_file", AsyncMock(return_value=False))
     monkeypatch.setattr(type(destination), "_upload_buffer", upload)
     monkeypatch.setattr(type(destination), "write_bytes", AsyncMock(side_effect=AssertionError))
 

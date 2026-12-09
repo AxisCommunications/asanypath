@@ -20,32 +20,14 @@ import pytest
 from asanypath import AccessGrant, AccessPolicyPatch
 from asanypath.azure import AzurePath
 from tests.conftest import classtest_factory
+from tests.helpers import make_azure_path as _make_azure_path
 
-testbase = classtest_factory("_TestAzurePath", AzurePath)
+testbase = classtest_factory("_TestAzurePath", AzurePath, covered=frozenset({"rename", "replace"}))
 
 
 def _rows(*uris: str, dirs: tuple[str, ...] = ()) -> list[tuple]:
     """Native list rows: (uri, is_dir, size, modified)."""
     return [(u, u in dirs, None, None) for u in uris]
-
-
-def _make_azure_path(
-    path: str = "az://container/blob/file.txt",
-    account_name: str = "devstoreaccount1",
-    account_key: str = (
-        "Eby8vdM02xNOcqFlqUwJPLlmEtlCDXJ1OUzFT50uSRZ6IFsuFq2UVErCz4I6tq/K1SZFPTOtr/KBHBeksoGMGw=="
-    ),
-    endpoint_url: str = "https://devstoreaccount1.blob.core.windows.net",
-    **kwargs,
-) -> AzurePath:
-    """Return an AzurePath with test credentials."""
-    defaults = dict(
-        account_name=account_name,
-        account_key=account_key,
-        endpoint_url=endpoint_url,
-    )
-    defaults.update(kwargs)
-    return AzurePath(path, **defaults)
 
 
 def _assert_azure_signature(method, target, headers):
@@ -320,30 +302,6 @@ class TestAzurePath(testbase):
                     await p.touch(exist_ok=exist_ok)
             else:
                 await p.touch(exist_ok=exist_ok)
-
-    async def test_rename(self, p):
-        dest_str = "az://container/blob/renamed.txt"
-        copy_fn = AsyncMock()
-        with (
-            patch.object(AzurePath, "_copy_batch_fn", copy_fn),
-            patch.object(AzurePath, "exists", new=AsyncMock(return_value=False)),
-            patch.object(p, "unlink", new=AsyncMock()),
-        ):
-            result = await p.rename(dest_str)
-        assert str(result) == dest_str
-        copy_fn.assert_awaited_once()
-
-    async def test_replace(self, p):
-        dest_str = "az://container/blob/replaced.txt"
-        copy_fn = AsyncMock()
-        with (
-            patch.object(AzurePath, "_copy_batch_fn", copy_fn),
-            patch.object(AzurePath, "exists", new=AsyncMock(return_value=False)),
-            patch.object(p, "unlink", new=AsyncMock()),
-        ):
-            result = await p.replace(dest_str)
-        assert str(result) == dest_str
-        copy_fn.assert_awaited_once()
 
     async def test_stat(self, p):
         headers = {

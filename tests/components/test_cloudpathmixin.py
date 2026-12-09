@@ -747,7 +747,7 @@ class TestCopyCallbacks:
 
         with (
             patch.object(type(src), "is_dir", new=AsyncMock(return_value=False)),
-            patch.object(type(src), "exists", new=AsyncMock(return_value=False)),
+            patch.object(type(src), "is_file", new=AsyncMock(return_value=False)),
             patch.object(S3Path, "_copy_batch_fn", AsyncMock()),
             patch.object(type(dst), "stat", new=AsyncMock(return_value=SimpleNamespace(st_size=7))),
         ):
@@ -1062,7 +1062,7 @@ class TestRenameReplaceCallbacks:
             done_calls.append((transferred, ok, None if error is None else type(error).__name__))
 
         with (
-            patch.object(type(src), "exists", new=AsyncMock(return_value=False)),
+            patch.object(type(src), "is_file", new=AsyncMock(return_value=False)),
             patch.object(S3Path, "_copy_batch_fn", AsyncMock()),
             patch.object(S3Path, "stat", new=AsyncMock(return_value=SimpleNamespace(st_size=7))),
             patch.object(type(src), "unlink", new=AsyncMock(return_value=None)),
@@ -1085,7 +1085,7 @@ class TestRenameReplaceCallbacks:
             done_calls.append((transferred, ok, None if error is None else type(error).__name__))
 
         with (
-            patch.object(type(src), "exists", new=AsyncMock(return_value=False)),
+            patch.object(type(src), "is_file", new=AsyncMock(return_value=False)),
             patch.object(S3Path, "_copy_batch_fn", AsyncMock()),
             patch.object(S3Path, "stat", new=AsyncMock(return_value=SimpleNamespace(st_size=7))),
             patch.object(type(src), "unlink", new=AsyncMock(return_value=None)),
@@ -1112,7 +1112,7 @@ class TestRenameReplaceCallbacks:
             done_calls.append((transferred, ok, None if error is None else type(error).__name__))
 
         with (
-            patch.object(type(src), "exists", new=AsyncMock(return_value=False)),
+            patch.object(type(src), "is_file", new=AsyncMock(return_value=False)),
             patch.object(S3Path, "_copy_batch_fn", AsyncMock()),
             patch.object(S3Path, "stat", new=AsyncMock(return_value=SimpleNamespace(st_size=7))),
             patch.object(type(src), "unlink", new=AsyncMock(return_value=None)),
@@ -1561,7 +1561,7 @@ class TestServerSideCopy:
         with (
             patch.object(S3Path, "_copy_batch_fn", copy_fn),
             patch.object(S3Path, "is_dir", new=AsyncMock(return_value=False)),
-            patch.object(S3Path, "exists", new=AsyncMock(return_value=False)),
+            patch.object(S3Path, "is_file", new=AsyncMock(return_value=False)),
             patch.object(
                 S3Path, "read_bytes", new=AsyncMock(side_effect=AssertionError("no download"))
             ),
@@ -1578,7 +1578,7 @@ class TestServerSideCopy:
         with (
             patch.object(S3Path, "_copy_batch_fn", copy_fn),
             patch.object(S3Path, "is_dir", new=AsyncMock(return_value=False)),
-            patch.object(S3Path, "exists", new=AsyncMock(return_value=False)),
+            patch.object(S3Path, "is_file", new=AsyncMock(return_value=False)),
         ):
             await src.copy(dst)
         assert "options_json" in copy_fn.call_args.kwargs
@@ -1591,7 +1591,7 @@ class TestServerSideCopy:
         with (
             patch.object(S3Path, "_copy_batch_fn", copy_fn),
             patch.object(S3Path, "is_dir", new=AsyncMock(return_value=False)),
-            patch.object(S3Path, "exists", new=AsyncMock(return_value=False)),
+            patch.object(S3Path, "is_file", new=AsyncMock(return_value=False)),
         ):
             await src.copy(dst, destination_backend_options=options)
 
@@ -1604,7 +1604,7 @@ class TestServerSideCopy:
         with (
             patch.object(S3Path, "_copy_batch_fn", copy_fn),
             patch.object(S3Path, "is_dir", new=AsyncMock(return_value=False)),
-            patch.object(S3Path, "exists", new=AsyncMock(return_value=False)),
+            patch.object(S3Path, "is_file", new=AsyncMock(return_value=False)),
             patch.object(S3Path, "read_bytes", new=AsyncMock(return_value=b"data")),
             patch.object(S3Path, "write_bytes", new=write),
         ):
@@ -1618,7 +1618,7 @@ class TestServerSideCopy:
         write = AsyncMock(return_value=4)
         with (
             patch.object(S3Path, "is_dir", new=AsyncMock(return_value=False)),
-            patch.object(S3Path, "exists", new=AsyncMock(return_value=False)),
+            patch.object(S3Path, "is_file", new=AsyncMock(return_value=False)),
             patch.object(S3Path, "read_bytes", new=AsyncMock(return_value=b"data")),
             patch.object(S3Path, "write_bytes", new=write),
         ):
@@ -1640,7 +1640,7 @@ class TestServerSideCopy:
         copy_fn = AsyncMock()
         with (
             patch.object(S3Path, "_copy_batch_fn", copy_fn),
-            patch.object(S3Path, "exists", new=AsyncMock(return_value=False)),
+            patch.object(S3Path, "is_file", new=AsyncMock(return_value=False)),
             patch.object(S3Path, "is_dir", new=AsyncMock(return_value=False)),
             patch.object(S3Path, "unlink", new=AsyncMock()),
             patch.object(
@@ -1657,7 +1657,7 @@ class TestServerSideCopy:
         with (
             patch.object(S3Path, "_copy_batch_fn", copy_fn),
             patch.object(S3Path, "is_dir", new=AsyncMock(return_value=False)),
-            patch.object(S3Path, "exists", new=AsyncMock(return_value=False)),
+            patch.object(S3Path, "is_file", new=AsyncMock(return_value=False)),
         ):
             await src.copy(dst, atomic=True)
         copy_fn.assert_awaited_once()
@@ -1671,7 +1671,7 @@ class TestServerSideCopy:
         src, dst = _s3("s3://bucket1/a.txt"), _s3("s3://bucket2/b.txt")
         with (
             patch.object(S3Path, "is_dir", new=AsyncMock(return_value=False)),
-            patch.object(S3Path, "exists", new=AsyncMock(return_value=False)),
+            patch.object(S3Path, "is_file", new=AsyncMock(return_value=False)),
             patch.object(S3Path, "_range_read", new=AsyncMock(return_value=b"data")) as read,
             patch.object(S3Path, "write_bytes", new=AsyncMock(return_value=4)),
         ):

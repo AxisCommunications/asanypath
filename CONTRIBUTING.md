@@ -28,6 +28,30 @@ uvx ruff format
 cargo check --manifest-path rust/Cargo.toml
 ```
 
+## Test organization
+
+- `tests/contracts/` tests public behavior across applicable backends. Parameterize
+  backend cases, including explicit checks for unsupported behavior where relevant.
+- `tests/backends/` tests protocol-specific behavior, such as signing, request
+  encoding, and provider-specific errors.
+- `tests/components/` tests shared implementation components and user interfaces.
+  Some existing modules still mix these categories; move individual tests to the
+  appropriate category when consolidating them.
+- `tests/helpers.py` and `tests/conftest.py` provide shared factories and fixtures.
+  Test modules should not import helpers from other test modules.
+
+Keep unit tests independent of external services and credentials. Use mocks or
+loopback servers for protocol tests; mock transport boundaries rather than the
+public behavior under test. Contract fixtures must explicitly identify which
+backends they cover and must not silently skip unsupported behavior.
+
+For example, run the rename contract or the S3-specific tests with:
+
+```bash
+uv run pytest tests/contracts/test_rename.py
+uv run pytest tests/backends/test_s3.py
+```
+
 ## Pull Requests
 
 Keep pull requests focused and include tests for changed behavior. Preserve

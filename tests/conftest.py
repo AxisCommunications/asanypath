@@ -126,8 +126,8 @@ def _fail_test(*args, **kwargs):
     )
 
 
-def classtest_factory(name: str, basecls: type) -> type:
-    """Factory function to create test classes with default failing tests for abstract methods."""
+def classtest_factory(name: str, basecls: type, *, covered: frozenset[str] = frozenset()) -> type:
+    """Create failing stubs for abstract methods not covered by shared contracts."""
     return type(
         name,
         (),
@@ -142,7 +142,7 @@ def classtest_factory(name: str, basecls: type) -> type:
                         if len(basecls.mro()) > 1
                         else {*dir(basecls)}
                     )
-                    & {*AsAnyPath.__abstractmethods__}
+                    & ({*AsAnyPath.__abstractmethods__} - covered)
                 )
             },
         },
