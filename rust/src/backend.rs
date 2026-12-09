@@ -244,11 +244,17 @@ pub trait CloudBackend {
         use_h2: bool,
     ) -> impl std::future::Future<Output = Result<bool, PyErr>> {
         async move {
-            let (status, _body) = self
+            let (status, body) = self
                 .do_request("HEAD", path, None, use_h2, &[])
                 .await
                 .map_err(|e| PyRuntimeError::new_err(e))?;
-            Ok(status.is_success())
+            if status.is_success() {
+                Ok(true)
+            } else if status == StatusCode::NOT_FOUND {
+                Ok(false)
+            } else {
+                Err(status_to_pyerr(status, &self.error_path(path), &body))
+            }
         }
     }
 

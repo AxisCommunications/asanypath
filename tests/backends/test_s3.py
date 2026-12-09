@@ -18,12 +18,13 @@ import asanypath_native as native
 import msgspec
 import pytest
 
-from asanypath import AccessGrant, AccessPolicyPatch
+from asanypath import AccessGrant, AccessPolicyPatch, AuthenticationError
 from asanypath.local import SyncPath
 from asanypath.s3 import S3Path
 from tests.conftest import classtest_factory
+from tests.helpers import make_s3path as _make_s3path
 
-testbase = classtest_factory("_TestS3Path", S3Path)
+testbase = classtest_factory("_TestS3Path", S3Path, covered=frozenset({"rename", "replace"}))
 
 
 def s3_path(bucket="mybucket", folder="nested", file="file.txt"):
@@ -60,6 +61,76 @@ def s3_wire_server():
         server.shutdown()
         server.server_close()
         thread.join(timeout=5)
+
+
+@pytest.fixture
+def s3_status_server():
+    seen = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def do_HEAD(self):
+            seen.append(self.path)
+            self.send_response(int(self.path.rsplit("/", 1)[-1]))
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        yield f"http://127.0.0.1:{server.server_port}", seen
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5)
+
+
+@pytest.mark.parametrize(
+    "status,expected",
+    [
+        (200, True),
+        (404, False),
+        (401, AuthenticationError),
+        (403, PermissionError),
+        (400, RuntimeError),
+        (500, RuntimeError),
+    ],
+)
+async def test_s3_is_file_distinguishes_missing_from_errors(s3_status_server, status, expected):
+    endpoint, seen = s3_status_server
+    path = _make_s3path(f"s3://mybucket/{status}", endpoint_url=endpoint)
+
+    if isinstance(expected, bool):
+        assert await path.is_file() is expected
+    else:
+        with pytest.raises(expected):
+            await path.is_file()
+    assert seen == [f"/mybucket/{status}"]
+
+
+@pytest.mark.parametrize(
+    "status,error",
+    [(401, AuthenticationError), (403, PermissionError), (400, RuntimeError), (500, RuntimeError)],
+)
+async def test_s3_rename_does_not_copy_or_delete_after_destination_error(
+    s3_status_server, status, error
+):
+    endpoint, seen = s3_status_server
+    src = _make_s3path("s3://mybucket/source", endpoint_url=endpoint)
+    copy = AsyncMock()
+    unlink = AsyncMock()
+    with (
+        patch.object(S3Path, "_copy_batch_fn", copy),
+        patch.object(src, "unlink", unlink),
+        pytest.raises(error),
+    ):
+        await src.rename(f"s3://mybucket/{status}", force=True)
+    assert seen == [f"/mybucket/{status}"]
+    copy.assert_not_awaited()
+    unlink.assert_not_awaited()
 
 
 def _assert_s3_signature(method, path, headers):
@@ -329,30 +400,6 @@ class TestS3Path(testbase):
         with patch.object(S3Path, "_get_batcher", return_value=mock_batcher):
             assert await p.read_text() == "hello"
 
-    async def test_rename(self, p):
-        dest_str = "s3://mybucket/nested/renamed.txt"
-        copy_fn = AsyncMock()
-        with (
-            patch.object(S3Path, "_copy_batch_fn", copy_fn),
-            patch.object(S3Path, "exists", new=AsyncMock(return_value=False)),
-            patch.object(p, "unlink", new=AsyncMock()),
-        ):
-            result = await p.rename(dest_str)
-        assert str(result) == dest_str
-        copy_fn.assert_awaited_once()
-
-    async def test_replace(self, p):
-        dest_str = "s3://mybucket/nested/replaced.txt"
-        copy_fn = AsyncMock()
-        with (
-            patch.object(S3Path, "_copy_batch_fn", copy_fn),
-            patch.object(S3Path, "exists", new=AsyncMock(return_value=False)),
-            patch.object(p, "unlink", new=AsyncMock()),
-        ):
-            result = await p.replace(dest_str)
-        assert str(result) == dest_str
-        copy_fn.assert_awaited_once()
-
     async def test_rglob(self, p):
         mock_batcher = AsyncMock()
         mock_batcher.list.return_value = _rows("s3://mybucket/nested/file.txt")
@@ -481,19 +528,6 @@ class TestS3Path(testbase):
 def _rows(*uris: str, dirs: tuple[str, ...] = ()) -> list[tuple]:
     """Native list rows: (uri, is_dir, size, modified)."""
     return [(u, u in dirs, None, None) for u in uris]
-
-
-def _make_s3path(path: str = "s3://mybucket/mykey", **kwargs) -> S3Path:
-    """Return an S3Path with known credentials so tests are self-contained."""
-    defaults = dict(
-        endpoint_url="https://s3.amazonaws.com",
-        aws_region="us-east-1",
-        aws_access_key_id="AKIAIOSFODNN7EXAMPLE",
-        aws_secret_access_key="wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY",
-        aws_session_token=None,
-    )
-    defaults.update(kwargs)
-    return S3Path(path, **defaults)
 
 
 # ---------------------------------------------------------------------------

@@ -16,30 +16,14 @@ import pytest
 from asanypath import AccessGrant, AccessPolicyPatch
 from asanypath.gcs import GCSPath
 from tests.conftest import classtest_factory
+from tests.helpers import make_gcs_path as _make_gcs_path
 
-testbase = classtest_factory("_TestGCSPath", GCSPath)
+testbase = classtest_factory("_TestGCSPath", GCSPath, covered=frozenset({"rename", "replace"}))
 
 
 def _rows(*uris: str, dirs: tuple[str, ...] = ()) -> list[tuple]:
     """Native list rows: (uri, is_dir, size, modified)."""
     return [(u, u in dirs, None, None) for u in uris]
-
-
-def _make_gcs_path(
-    path: str = "gs://bucket/object/file.txt",
-    project_id: str = "test-project",
-    endpoint_url: str = "https://storage.googleapis.com",
-    access_token: str = "test-token",
-    **kwargs,
-) -> GCSPath:
-    """Return a GCSPath with test credentials."""
-    defaults = dict(
-        project_id=project_id,
-        endpoint_url=endpoint_url,
-        access_token=access_token,
-    )
-    defaults.update(kwargs)
-    return GCSPath(path, **defaults)
 
 
 class TestGCSPath(testbase):
@@ -229,34 +213,6 @@ class TestGCSPath(testbase):
                     await p.touch(exist_ok=exist_ok)
             else:
                 await p.touch(exist_ok=exist_ok)
-
-    async def test_rename(self, p):
-        dest_str = "gs://bucket/object/renamed.txt"
-        copy_fn = AsyncMock()
-        mock_batcher = AsyncMock()
-        mock_batcher.exists = AsyncMock(return_value=False)
-        mock_batcher.delete = AsyncMock(return_value=None)
-        with (
-            patch.object(GCSPath, "_copy_batch_fn", copy_fn),
-            patch.object(GCSPath, "_get_batcher", return_value=mock_batcher),
-        ):
-            result = await p.rename(dest_str)
-        assert str(result) == dest_str
-        copy_fn.assert_awaited_once()
-
-    async def test_replace(self, p):
-        dest_str = "gs://bucket/object/replaced.txt"
-        copy_fn = AsyncMock()
-        mock_batcher = AsyncMock()
-        mock_batcher.exists = AsyncMock(return_value=False)
-        mock_batcher.delete = AsyncMock(return_value=None)
-        with (
-            patch.object(GCSPath, "_copy_batch_fn", copy_fn),
-            patch.object(GCSPath, "_get_batcher", return_value=mock_batcher),
-        ):
-            result = await p.replace(dest_str)
-        assert str(result) == dest_str
-        copy_fn.assert_awaited_once()
 
     async def test_stat(self, p):
         metadata = {
