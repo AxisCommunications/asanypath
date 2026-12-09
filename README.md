@@ -832,7 +832,9 @@ All path implementations support:
   like a local path. On object stores (S3, GCS, Azure) a non-empty prefix is a
   directory, looked up only when no object exists at the key; a key can be both an
   object and a prefix, so `is_file()` and `is_dir()` may both be true. Empty
-  directories don't exist there (`mkdir()` is a no-op).
+  directories don't exist there (`mkdir()` is a no-op). S3 object checks return
+  false on 404 and propagate authentication, permission and other request errors;
+  a 403 does not prove that an object is missing.
 - `stat()` / `checksums()` (cloud backends)
 - `mkdir(parents, exist_ok)` / `touch(exist_ok)`
 - `unlink(missing_ok)` / `rmdir(recursive)`

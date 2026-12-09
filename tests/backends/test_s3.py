@@ -18,7 +18,7 @@ import asanypath_native as native
 import msgspec
 import pytest
 
-from asanypath import AccessGrant, AccessPolicyPatch
+from asanypath import AccessGrant, AccessPolicyPatch, AuthenticationError
 from asanypath.local import SyncPath
 from asanypath.s3 import S3Path
 from tests.conftest import classtest_factory
@@ -61,6 +61,76 @@ def s3_wire_server():
         server.shutdown()
         server.server_close()
         thread.join(timeout=5)
+
+
+@pytest.fixture
+def s3_status_server():
+    seen = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def do_HEAD(self):
+            seen.append(self.path)
+            self.send_response(int(self.path.rsplit("/", 1)[-1]))
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        yield f"http://127.0.0.1:{server.server_port}", seen
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5)
+
+
+@pytest.mark.parametrize(
+    "status,expected",
+    [
+        (200, True),
+        (404, False),
+        (401, AuthenticationError),
+        (403, PermissionError),
+        (400, RuntimeError),
+        (500, RuntimeError),
+    ],
+)
+async def test_s3_is_file_distinguishes_missing_from_errors(s3_status_server, status, expected):
+    endpoint, seen = s3_status_server
+    path = _make_s3path(f"s3://mybucket/{status}", endpoint_url=endpoint)
+
+    if isinstance(expected, bool):
+        assert await path.is_file() is expected
+    else:
+        with pytest.raises(expected):
+            await path.is_file()
+    assert seen == [f"/mybucket/{status}"]
+
+
+@pytest.mark.parametrize(
+    "status,error",
+    [(401, AuthenticationError), (403, PermissionError), (400, RuntimeError), (500, RuntimeError)],
+)
+async def test_s3_rename_does_not_copy_or_delete_after_destination_error(
+    s3_status_server, status, error
+):
+    endpoint, seen = s3_status_server
+    src = _make_s3path("s3://mybucket/source", endpoint_url=endpoint)
+    copy = AsyncMock()
+    unlink = AsyncMock()
+    with (
+        patch.object(S3Path, "_copy_batch_fn", copy),
+        patch.object(src, "unlink", unlink),
+        pytest.raises(error),
+    ):
+        await src.rename(f"s3://mybucket/{status}", force=True)
+    assert seen == [f"/mybucket/{status}"]
+    copy.assert_not_awaited()
+    unlink.assert_not_awaited()
 
 
 def _assert_s3_signature(method, path, headers):
