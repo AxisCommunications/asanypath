@@ -740,84 +740,41 @@ async fn do_s3_list_buckets(creds: &S3Creds, use_h2: bool) -> Result<Vec<String>
 }
 
 async fn do_s3_is_dir(creds: &S3Creds, prefix: &str, use_h2: bool) -> Result<bool, PyErr> {
-    let exact_key = prefix.trim_matches('/').to_string();
-    let search_prefix = if exact_key.is_empty() {
-        String::new()
-    } else {
-        format!("{}/", exact_key)
-    };
-
-    let query = vec![
+    let search_prefix = crate::listing::search_prefix(prefix);
+    let mut query = vec![
         ("list-type".to_string(), "2".to_string()),
         ("prefix".to_string(), search_prefix.clone()),
         ("delimiter".to_string(), "/".to_string()),
-        ("max-keys".to_string(), "1".to_string()),
+        // A directory marker may be the first result; request one more entry
+        // so it cannot hide a child.
+        ("max-keys".to_string(), "2".to_string()),
     ];
 
-    let (status, body, _headers) = do_s3_request(creds, "GET", "", &query, None, use_h2, &[])
-        .await
-        .map_err(|e| PyRuntimeError::new_err(e))?;
-
-    if !status.is_success() {
-        return Err(status_to_pyerr(
-            status,
-            &format!("s3://{}/{}", creds.bucket, search_prefix),
-            &body,
-        ));
-    }
-
-    let mut reader = Reader::from_reader(body.as_ref());
-    reader.config_mut().trim_text(true);
-    let mut buf = Vec::with_capacity(256);
-    let mut in_tag: Option<String> = None;
-    let mut text_buf = String::new();
-
     loop {
-        match reader.read_event_into(&mut buf) {
-            Ok(Event::Start(e)) => {
-                let name = e.name();
-                let local = local_name(name.as_ref());
-                if local == "Key" || local == "Prefix" {
-                    in_tag = Some(local.to_string());
-                    text_buf.clear();
-                }
-            }
-            Ok(Event::Text(e)) => {
-                if in_tag.is_some() {
-                    text_buf.push_str(&e.xml10_content());
-                }
-            }
-            Ok(Event::End(_)) => {
-                if let Some(tag) = in_tag.take() {
-                    let found = &text_buf;
-                    if found.is_empty() {
-                        continue;
-                    }
-                    match tag.as_str() {
-                        "Prefix" => {
-                            if found != &search_prefix && found.starts_with(&search_prefix) {
-                                return Ok(true);
-                            }
-                        }
-                        "Key" => {
-                            if found.starts_with(&search_prefix)
-                                && found.trim_end_matches('/') != exact_key
-                            {
-                                return Ok(true);
-                            }
-                        }
-                        _ => {}
-                    }
-                }
-            }
-            Ok(Event::Eof) => break,
-            Err(_) => break,
-            _ => {}
+        let (status, body, _headers) = do_s3_request(creds, "GET", "", &query, None, use_h2, &[])
+            .await
+            .map_err(PyRuntimeError::new_err)?;
+        if !status.is_success() {
+            return Err(status_to_pyerr(
+                status,
+                &format!("s3://{}/{}", creds.bucket, search_prefix),
+                &body,
+            ));
         }
-        buf.clear();
-    }
 
-    Ok(false)
+        let mut listing = Listing::new(format!("s3://{}", creds.bucket), prefix);
+        let next = parse_listing_page(&body, &mut listing);
+        if !listing.finish().is_empty() {
+            return Ok(true);
+        }
+        match next {
+            Some(token) => {
+                query.retain(|(name, _)| name != "continuation-token");
+                query.push(("continuation-token".to_string(), token));
+            }
+            None => return Ok(false),
+        }
+    }
 }
 
 #[derive(Serialize)]

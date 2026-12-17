@@ -828,6 +828,32 @@ def test_sync_delete_extra_files(runner, sync_dirs):
     assert not (dst / "extra.txt").exists()
 
 
+@pytest.mark.parametrize("command", ["cp", "sync"])
+def test_recursive_scan_errors_are_reported(runner, sync_dirs, monkeypatch, command):
+    from asanypath.local import AsyncPath
+
+    src, dst = sync_dirs
+    (src / "sub").mkdir()
+    (dst / "extra.txt").write_text("keep")
+    original = AsyncPath._list_entries
+
+    async def list_entries(self, *, stat=False, fresh=False):
+        if str(self) == str(src / "sub"):
+            raise FileNotFoundError("source directory disappeared")
+        return await original(self, stat=stat, fresh=fresh)
+
+    monkeypatch.setattr(AsyncPath, "_list_entries", list_entries)
+    args = (
+        ["cp", "-r", str(src), str(dst)]
+        if command == "cp"
+        else ["sync", str(src), str(dst), "--delete"]
+    )
+    result = runner.invoke(cli, args)
+    assert result.exit_code != 0
+    assert "source directory disappeared" in result.output
+    assert (dst / "extra.txt").read_text() == "keep"
+
+
 def test_sync_dry_run(runner, sync_dirs):
     """sync --dry-run shows what would be done without making changes."""
     src, dst = sync_dirs
@@ -874,10 +900,10 @@ def test_sync_intercloud_mock(runner):
         src_file.stat = AsyncMock(return_value=AsyncMock(st_size=100, st_mtime=1000.0))
         src_file.read_bytes = AsyncMock(return_value=b"data")
 
-        async def src_iterdir():
-            yield src_file
+        async def src_scandir():
+            yield DirEntry(src_file, is_dir=False)
 
-        src_root.iterdir = src_iterdir
+        src_root.scandir = src_scandir
 
         dst_root = AsyncMock()
         dst_root.exists = AsyncMock(return_value=True)
@@ -923,10 +949,10 @@ def test_cp_virtual_dir_source_mock(runner):
         src_file.name = "data.bin"
         src_file.copy = AsyncMock(return_value=None)
 
-        async def src_iterdir():
-            yield src_file
+        async def src_scandir():
+            yield DirEntry(src_file, is_dir=False)
 
-        src_root.iterdir = src_iterdir
+        src_root.scandir = src_scandir
 
         dst_root = AsyncMock()
         dst_root.exists = AsyncMock(return_value=False)
@@ -973,10 +999,10 @@ def test_sync_virtual_dir_source_mock(runner):
         src_file.stat = AsyncMock(return_value=AsyncMock(st_size=100, st_mtime=1000.0))
         src_file.copy = AsyncMock(return_value=None)
 
-        async def src_iterdir():
-            yield src_file
+        async def src_scandir():
+            yield DirEntry(src_file, is_dir=False)
 
-        src_root.iterdir = src_iterdir
+        src_root.scandir = src_scandir
 
         dst_root = AsyncMock()
         dst_root.exists = AsyncMock(return_value=True)
