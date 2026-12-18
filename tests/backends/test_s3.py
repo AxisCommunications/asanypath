@@ -12,13 +12,16 @@ import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
-from urllib.parse import quote, urlsplit
+from urllib.parse import parse_qs, quote, unquote, urlsplit
+from xml.sax.saxutils import escape
 
 import asanypath_native as native
 import msgspec
 import pytest
+from click.testing import CliRunner
 
 from asanypath import AccessGrant, AccessPolicyPatch, AuthenticationError
+from asanypath.cli import cli
 from asanypath.local import SyncPath
 from asanypath.s3 import S3Path
 from tests.conftest import classtest_factory
@@ -86,6 +89,119 @@ def s3_status_server():
         server.shutdown()
         server.server_close()
         thread.join(timeout=5)
+
+
+@pytest.fixture
+def s3_prefix_server():
+    objects = {
+        "webdataset/jenkins/0.0.3/": b"",
+        "webdataset/jenkins/0.0.3/sub/data.txt": b"data",
+        "only-marker/": b"",
+        "amp&dir/child.txt": b"amp",
+        "paged/": b"",
+        "paged/child.txt": b"page",
+    }
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def respond(self, status, body=b""):
+            self.send_response(status)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            if self.command != "HEAD":
+                self.wfile.write(body)
+
+        def do_HEAD(self):
+            key = unquote(urlsplit(self.path).path.removeprefix("/bucket/"))
+            self.respond(200, objects[key]) if key in objects else self.respond(404)
+
+        def do_GET(self):
+            url = urlsplit(self.path)
+            query = parse_qs(url.query, keep_blank_values=True)
+            if "list-type" not in query:
+                key = unquote(url.path.removeprefix("/bucket/"))
+                self.respond(200, objects[key]) if key in objects else self.respond(404)
+                return
+            prefix = query.get("prefix", [""])[0]
+            entries = {}
+            for key, data in objects.items():
+                if not key.startswith(prefix):
+                    continue
+                relative = key[len(prefix) :]
+                if "/" in relative:
+                    child = prefix + relative.split("/", 1)[0] + "/"
+                    entries[child] = (
+                        f"<CommonPrefixes><Prefix>{escape(child)}</Prefix></CommonPrefixes>"
+                    )
+                else:
+                    entries[key] = (
+                        f"<Contents><Key>{escape(key)}</Key><Size>{len(data)}</Size></Contents>"
+                    )
+            limit = int(query.get("max-keys", ["1000"])[0])
+            keys = sorted(entries)
+            continuation = query.get("continuation-token", [None])[0]
+            if prefix == "paged/":
+                limit = 1
+                if continuation:
+                    keys = keys[1:]
+            body = "<ListBucketResult>" + "".join(entries[key] for key in keys[:limit])
+            if len(keys) > limit:
+                body += "<NextContinuationToken>next</NextContinuationToken>"
+            body += "</ListBucketResult>"
+            self.respond(200, body.encode())
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        yield f"http://127.0.0.1:{server.server_port}"
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5)
+
+
+@pytest.mark.parametrize(
+    "key,expected",
+    [
+        ("webdataset/jenkins/0.0.3", True),
+        ("only-marker", False),
+        ("amp&dir", True),
+        ("paged", True),
+        ("missing", False),
+    ],
+)
+async def test_s3_is_dir_with_markers_and_escaped_keys(s3_prefix_server, key, expected):
+    path = _make_s3path(f"s3://bucket/{key}", endpoint_url=s3_prefix_server)
+    assert await path.is_dir() is expected
+
+
+@pytest.mark.parametrize("command", ["cp", "sync"])
+def test_recursive_cli_copies_s3_prefix_with_marker(
+    s3_prefix_server, tmp_path, monkeypatch, command
+):
+    import asanypath.cli as cli_module
+
+    original_make_path = cli_module._make_path
+
+    def make_path(path, kwargs, side):
+        if path.startswith("s3://"):
+            return _make_s3path(path, endpoint_url=s3_prefix_server)
+        return original_make_path(path, kwargs, side)
+
+    monkeypatch.setattr(cli_module, "_make_path", make_path)
+    source = "s3://bucket/webdataset/jenkins"
+    destination = tmp_path / "destination"
+    args = (
+        [command, "-vvr", source, str(destination)]
+        if command == "cp"
+        else [command, source, str(destination)]
+    )
+    result = CliRunner().invoke(cli, args)
+    assert result.exit_code == 0, result.output
+    assert (destination / "0.0.3" / "sub" / "data.txt").read_bytes() == b"data"
 
 
 @pytest.mark.parametrize(

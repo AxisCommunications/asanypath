@@ -168,6 +168,10 @@ workers are cancelled and awaited before the error is raised and `on_done`
 is called. Some files may already have been copied (or moved); recursive
 copies are not transactional.
 
+The CLI's recursive `cp` and `sync` also use listing types, including S3
+virtual prefixes with directory markers. A failed scan is reported; `sync --delete`
+does not delete destination files after an incomplete source scan.
+
 On S3, GCS and Azure a recursive delete lists the prefix once at every depth
 and deletes each key below it, directory marker objects included, in bulk: S3
 with one `DeleteObjects` request per 1,000 keys, GCS with JSON batch requests

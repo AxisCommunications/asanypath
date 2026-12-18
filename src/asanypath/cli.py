@@ -1860,24 +1860,20 @@ async def _collect_files(
     on_file=None,
 ) -> AsyncIterator[tuple[str, AsAnyPath]]:
     """Recursively collect all files under root, returning (relative_path, path_obj) pairs."""
-    try:
-        async for child in root.iterdir():
-            rel = f"{prefix}{child.name}" if prefix else child.name
-            is_dir = await child.is_dir()
-            is_dir = is_dir if isinstance(is_dir, bool) else False
-            if is_dir:
-                async for nested_rel, nested_child in _collect_files(
-                    child,
-                    f"{rel}/",
-                    on_file=on_file,
-                ):
-                    yield nested_rel, nested_child
-            else:
-                if on_file is not None:
-                    on_file(rel, child)
-                yield rel, child
-    except (NotADirectoryError, FileNotFoundError):
-        return
+    async for entry in root.scandir():
+        child = entry.path
+        rel = f"{prefix}{child.name}" if prefix else child.name
+        if entry.is_dir:
+            async for nested_rel, nested_child in _collect_files(
+                child,
+                f"{rel}/",
+                on_file=on_file,
+            ):
+                yield nested_rel, nested_child
+        else:
+            if on_file is not None:
+                on_file(rel, child)
+            yield rel, child
 
 
 async def _needs_sync(
